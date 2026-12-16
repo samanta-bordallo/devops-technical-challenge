@@ -1,0 +1,2 @@
+Django==5.2.20
+gunicorn==27.0.1
