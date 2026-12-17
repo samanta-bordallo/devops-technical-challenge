@@ -35,3 +35,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t devops-challenge .
+      - name: Run container
+        run: docker run -d --name app -p 8000:8000 -e SECRET_KEY=ci-only-not-a-secret devops-challenge
+      - name: Smoke test /health
+        run: curl --fail --retry 5 --retry-delay 2 --retry-all-errors http://127.0.0.1:8000/health
+      - name: Show container logs
+        if: always()
+        run: docker logs app
