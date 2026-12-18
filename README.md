@@ -4,7 +4,7 @@
 
 A simple Django API with a `/health` endpoint, containerized with Docker, checked by a CI pipeline on GitHub Actions and deployed on AWS.
 
-**Stack:** Python 3.13, Django 5.2, Gunicorn, Docker, Ruff, GitHub Actions, AWS (EC2, IAM, Parameter Store), Caddy
+**Stack:** Python 3.13, Django 5.2, Gunicorn, Docker, Ruff, GitHub Actions, AWS (EC2, IAM, Parameter Store, CloudWatch, SNS), Caddy
 
 **Live environment:** https://56-228-168-77.sslip.io/health
 
@@ -47,6 +47,8 @@ A simple Django API with a `/health` endpoint, containerized with Docker, checke
 ```
 
 ## Running the project
+
+Prerequisites: Git, and either Docker (with permission to use it) or Python 3.13.
 
 Clone the repository and create your `.env`:
 
@@ -138,7 +140,7 @@ flowchart LR
 I deployed it by hand, to understand each piece:
 
 1. **Secret:** the production `SECRET_KEY` lives in SSM Parameter Store as a `SecureString`. It's different from the local one and the CI one.
-2. **IAM:** the instance uses a role, no access keys. Besides Session Manager, it can only read that one parameter. The managed policy `AmazonSSMManagedInstanceCore` allows reading any parameter, so I added an explicit `Deny` for all the others and tested it from inside the server.
+2. **IAM:** the instance uses a role, no access keys. Besides Session Manager, it can only read that one parameter and write to one log group. The managed policy `AmazonSSMManagedInstanceCore` allows reading any parameter, so I added an explicit `Deny` for all the others and tested it from inside the server.
 3. **Network:** the security group only accepts ports 80 and 443. No port 22 and no SSH key, I access the server through Session Manager. Port 8000 only listens on `127.0.0.1`.
 4. **App:** the image is tagged with the commit SHA (`devops-challenge:128808f`) and the container runs with `--restart unless-stopped`.
 5. **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate and redirects HTTP to HTTPS. The address is an Elastic IP with [sslip.io](https://sslip.io), so no domain was needed.
@@ -163,6 +165,10 @@ export SECRET_KEY=$(aws ssm get-parameter --region eu-north-1 \
   --query Parameter.Value --output text)
 
 docker run -d --name app --restart unless-stopped \
+  --log-driver awslogs \
+  --log-opt awslogs-region=eu-north-1 \
+  --log-opt awslogs-group=/devops-challenge/app \
+  --log-opt awslogs-stream=app \
   -p 127.0.0.1:8000:8000 \
   -e SECRET_KEY \
   -e ALLOWED_HOSTS=127.0.0.1,localhost,<public-hostname> \
@@ -183,6 +189,10 @@ echo ${#SECRET_KEY}                   # must be > 0, otherwise fetch it again (s
 
 docker rm -f app
 docker run -d --name app --restart unless-stopped \
+  --log-driver awslogs \
+  --log-opt awslogs-region=eu-north-1 \
+  --log-opt awslogs-group=/devops-challenge/app \
+  --log-opt awslogs-stream=app \
   -p 127.0.0.1:8000:8000 \
   -e SECRET_KEY \
   -e ALLOWED_HOSTS=127.0.0.1,localhost,<public-hostname> \
@@ -194,8 +204,14 @@ I tested it on the live environment with a deliberately broken release: `/health
 ## Observability
 
 - App: Gunicorn access logs and Django errors with traceback, on stdout/stderr (`docker logs app`)
+- CloudWatch: the Docker `awslogs` driver sends them to the `/devops-challenge/app` log group (1 week retention), so they survive the container and the server
+- Alert: a metric filter counts `Internal Server Error`, and a CloudWatch alarm emails me through SNS when it fires and when it recovers
 - Proxy and TLS: `docker logs caddy`
 - Pipeline: [Actions tab](https://github.com/samanta-bordallo/devops-technical-challenge/actions), including the container logs from the smoke test
+
+I tested the alert with a deliberately broken release: the email arrived about **1 minute** after the first error, and the recovery email arrived after the rollback.
+
+![CloudWatch alarm graph: the error at 16:28 UTC, then the state going from ALARM (red) back to OK (green)](docs/cloudwatch-alarm.png)
 
 ## Security checklist
 
@@ -207,7 +223,7 @@ I tested it on the live environment with a deliberately broken release: `/health
 - [x] Read-only permissions in CI
 - [x] HTTPS, with HTTP redirected
 - [x] App port not exposed, no SSH
-- [x] IAM role limited to reading one parameter, tested
+- [x] IAM role limited to reading one parameter (tested) and writing to one log group
 - [x] CORS: not needed, no frontend calls this API. If one did, I would allow only its origin
 
 ## Problems I ran into
@@ -233,7 +249,7 @@ I tested it on the live environment with a deliberately broken release: `/health
 
 - Infrastructure as code with Terraform
 - Automatic deploy from GitHub Actions
-- Logs in CloudWatch, with alarms
+- External uptime check: the current alarm only sees 500 errors, not an app that is down
 - Fail on startup if `SECRET_KEY` is empty
 - `HEALTHCHECK` in the Dockerfile
 - `ruff format --check` in the pipeline
