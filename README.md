@@ -61,7 +61,7 @@ cp .env.example .env
 Generate a key and paste it into `.env` as the value of `SECRET_KEY`:
 
 ```bash
-python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+openssl rand -hex 32
 ```
 
 ### With Docker
